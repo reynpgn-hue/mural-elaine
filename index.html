@@ -87,7 +87,7 @@ body{margin:0;height:100%;overflow:hidden;background:var(--vinho);color:var(--ma
 .rec audio{width:100%}
 .prim{width:100%;padding:.85rem;border:0;border-radius:999px;background:linear-gradient(180deg,#e3bd72,#b88a3e);color:#2a0a16;font:700 1.05rem var(--serif);cursor:pointer}
 .prim:disabled{opacity:.6;cursor:default}
-.sec{padding:.6rem 1rem;border:1px solid #c99a4b;border-radius:999px;background:transparent;color:#7a1f3d;font:700 .95rem var(--serif);cursor:pointer}
+.sec{padding:.6rem 1rem;border:1px solid #c99a4b;border-radius:999px;background:transparent;color:#7a1f3d;font:700 .95rem var(--serif);cursor:pointer}.sec:disabled{opacity:.45;cursor:default;border-color:#b9a98c}.recStatus{margin:0;font-size:1rem;opacity:.85}.recStatus.ok{color:#2f7a3d;opacity:1;font-weight:700}
 .zoom .remover{display:block;margin:.8rem auto 0;padding:.5rem 1rem;border:1px solid #a02a52;border-radius:999px;background:transparent;color:#a02a52;font:700 .95rem var(--serif);cursor:pointer}
 @media (max-width:760px){.teste{left:12px;transform:none}.enviar-btn{right:12px;bottom:max(10px,1.2vh)}}
 
@@ -233,7 +233,7 @@ body{margin:0;height:100%;overflow:hidden;background:var(--vinho);color:var(--ma
         <label>Seu nome<input id="envNome" type="text" maxlength="40" required placeholder="Como vai digitar no LivePix"></label>
         <p class="dica">Use o mesmo nome no LivePix, assim o seu recado aparece junto da sua foto.</p>
         <label>Sua foto<input id="envFoto" type="file" accept="image/*" required></label>
-        <div class="rec"><button type="button" id="recBtn" class="sec">Gravar recado em áudio</button><audio id="recPrev" controls hidden></audio></div>
+        <div class="rec"><button type="button" id="recBtn" class="sec" disabled>Gravar recado em áudio</button><p class="recStatus" id="recStatus">Disponível após a confirmação do seu pagamento no LivePix (use o mesmo nome).</p><audio id="recPrev" controls hidden></audio></div>
         <button type="submit" id="envBtn" class="prim">Enviar para o mural</button>
         <p id="envMsg" role="status"></p>
       </form>
@@ -431,6 +431,7 @@ function reduzir(file){return new Promise((res,rej)=>{
   im.onerror=()=>rej(new Error('img'));im.src=u})}
 async function gravar(){
   const b=$('recBtn');
+  if(b.disabled)return;
   if(recorder&&recorder.state==='recording'){recorder.stop();return}
   try{
     const st=await navigator.mediaDevices.getUserMedia({audio:true});
@@ -443,6 +444,23 @@ async function gravar(){
     recorder.start();b.textContent='Parar gravação';tmRec=setTimeout(()=>recorder.stop(),45000);
   }catch(e){$('envMsg').textContent='Não consegui acessar o microfone.'}
 }
+let pagoOk=false,tmPag=0,tmPoll=0;
+async function checarPagamento(){
+  const nome=$('envNome').value.trim(),st=$('recStatus'),btn=$('recBtn');
+  if(!nome){pagoOk=false;btn.disabled=true;st.className='recStatus';st.textContent='Digite seu nome para liberarmos o áudio após o pagamento no LivePix.';return}
+  if(!sb){pagoOk=true;btn.disabled=false;st.className='recStatus ok';st.textContent='Prévia: gravação liberada sem checar pagamento.';return}
+  try{
+    const {data,error}=await sb.rpc('tem_pagamento',{p_nome:nome});
+    if(error){console.error(error);return}
+    pagoOk=!!data;btn.disabled=!pagoOk;
+    st.className=pagoOk?'recStatus ok':'recStatus';
+    st.textContent=pagoOk?'Pagamento confirmado! Pode gravar seu recado em áudio.':'Envie seu Pix no LivePix com esse nome para liberar a gravação (pode levar até 1 minuto).';
+  }catch(e){console.error(e)}
+}
+function iniciarPollPagamento(){clearInterval(tmPoll);tmPoll=setInterval(()=>{if(!ef.hidden&&!pagoOk)checarPagamento()},15000)}
+function pararPollPagamento(){clearInterval(tmPoll)}
+$('envNome').addEventListener('blur',checarPagamento);
+$('envNome').addEventListener('input',()=>{clearTimeout(tmPag);tmPag=setTimeout(checarPagamento,700)});
 async function enviar(e){
   e.preventDefault();
   const msg=$('envMsg'),btn=$('envBtn'),nome=$('envNome').value.trim(),f=$('envFoto').files[0];
@@ -453,11 +471,11 @@ async function enviar(e){
     const id=crypto.randomUUID(),foto=await reduzir(f);
     let r=await sb.storage.from('fotos').upload(id+'.jpg',foto,{contentType:'image/jpeg'});if(r.error)throw r.error;
     let ap=null;
-    if(gravBlob){ap=id+(gravMime.includes('mp4')?'.m4a':'.webm');r=await sb.storage.from('audios').upload(ap,gravBlob,{contentType:gravMime});if(r.error)throw r.error}
+    if(gravBlob&&pagoOk){ap=id+(gravMime.includes('mp4')?'.m4a':'.webm');r=await sb.storage.from('audios').upload(ap,gravBlob,{contentType:gravMime});if(r.error)throw r.error}
     r=await sb.from('fotos').insert({id,nome,foto_path:id+'.jpg',audio_path:ap});if(r.error)throw r.error;
     msg.textContent='Pronto! Sua foto já está no mural. Agora envie seu recado pelo LivePix com o mesmo nome.';
     if(muralOn)carregar().then(l=>{if(l)sincronizar(l)});
-    $('envForm').reset();gravBlob=null;$('recPrev').hidden=true;$('recBtn').textContent='Gravar recado em áudio';
+    $('envForm').reset();gravBlob=null;$('recPrev').hidden=true;$('recBtn').textContent='Gravar recado em áudio';pagoOk=false;$('recBtn').disabled=true;$('recStatus').className='recStatus';$('recStatus').textContent='Disponível após a confirmação do seu pagamento no LivePix (use o mesmo nome).';
   }catch(err){console.error(err);msg.textContent='Não deu certo. Tente de novo em instantes.'}
   btn.disabled=false;
 }
@@ -480,8 +498,8 @@ async function remover(it){
   if(zoom)zoom.el.remove();
   fechar();
 }
-$('enviarBtn').onclick=()=>abre(ef);
-$('envX').onclick=()=>fecha(ef);
+$('enviarBtn').onclick=()=>{abre(ef);checarPagamento();iniciarPollPagamento()};
+$('envX').onclick=()=>{fecha(ef);pararPollPagamento()};
 $('lgX').onclick=()=>fecha(lg);
 [ef,lg].forEach(m=>m.addEventListener('click',e=>{if(e.target===m)fecha(m)}));
 $('envForm').addEventListener('submit',enviar);
